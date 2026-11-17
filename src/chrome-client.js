@@ -181,7 +181,11 @@ const warningsSelected = /** @type {HTMLSpanElement} */ (document.getElementById
 const warningsList = /** @type {HTMLDivElement} */ (document.getElementById("warningsList"));
 const warningsQueueButton = /** @type {HTMLButtonElement} */ (document.getElementById("warningsQueueButton"));
 const revisionsWrap = /** @type {HTMLDivElement} */ (document.getElementById("revisionsWrap"));
+const artifactActionsBar = /** @type {HTMLDivElement} */ (document.getElementById("artifactActions"));
 const panelResizer = /** @type {HTMLDivElement} */ (document.getElementById("panelResizer"));
+// Agent-declared toolbar actions for the current artifact load (see applyArtifactActionsMessage).
+/** @type {{ id: string, label: string, message: string }[]} */
+let artifactActions = [];
 const revisionsButton = /** @type {HTMLButtonElement} */ (document.getElementById("revisionsButton"));
 const revisionsCount = /** @type {HTMLSpanElement} */ (document.getElementById("revisionsCount"));
 const revisionsDrawer = /** @type {HTMLDivElement} */ (document.getElementById("revisionsDrawer"));
@@ -533,6 +537,9 @@ function promptAnchor(prompt) {
     const excerpt = count > 0 ? count + (count === 1 ? " issue" : " issues") : prompt.text;
     return { kind: "layout", label: "layout", excerpt: boundAnchorText(excerpt, ANCHOR_EXCERPT_MAX) };
   }
+  if (tag === "action") {
+    return { kind: "action", label: "action", excerpt: boundAnchorText(prompt.text, ANCHOR_EXCERPT_MAX) };
+  }
   const type = String(target?.type || "");
   if (type === "text-range") {
     return withSelector({
@@ -726,6 +733,7 @@ function updateSendState() {
   chatAttachButton.disabled = ended || terminalReserved;
   endButton.disabled = ended || terminalReserved;
   if (warningsQueueButton) updateWarningSelectionState();
+  renderArtifactActions();
 }
 
 function attachmentCount(prompt) {
@@ -3074,6 +3082,97 @@ function applyRevisionMessage(msg) {
   renderRevisionLegend();
 }
 
+// ---- Agent-declared toolbar actions ----
+// The artifact declares buttons in a `data-lavish-actions` registry (src/artifact-actions.js) and
+// the SDK reports it on every load. The iframe is untrusted, so the chrome re-validates against the
+// server-injected caps. A click sends exactly one prompt (tag "action") through the same
+// /prompts path as "Send to Agent", leaving the composer draft and other queued notes alone.
+// Nothing runs in the browser: the agent receives the message in `lavish-axi poll` and acts on it.
+const ARTIFACT_ACTION_LIMITS = (() => {
+  const raw =
+    sessionData.artifactActionLimits && typeof sessionData.artifactActionLimits === "object"
+      ? sessionData.artifactActionLimits
+      : {};
+  const pick = (name, fallback) => {
+    const value = Number(raw[name]);
+    return Number.isInteger(value) && value > 0 ? value : fallback;
+  };
+  return {
+    entries: pick("entries", 3),
+    rawEntries: pick("rawEntries", 64),
+    id: pick("id", 40),
+    label: pick("label", 48),
+    message: pick("message", 2000),
+  };
+})();
+
+function normalizeArtifactActionList(value) {
+  const list = Array.isArray(value) ? value : [];
+  const actions = [];
+  const seen = new Set();
+  let examined = 0;
+  for (const raw of list) {
+    if (examined >= ARTIFACT_ACTION_LIMITS.rawEntries || actions.length >= ARTIFACT_ACTION_LIMITS.entries) break;
+    examined += 1;
+    if (!raw || typeof raw !== "object") continue;
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!id || id.length > ARTIFACT_ACTION_LIMITS.id || !/^[A-Za-z0-9_-]+$/.test(id) || seen.has(id)) continue;
+    const message = typeof raw.message === "string" ? raw.message.trim() : "";
+    if (!message || message.length > ARTIFACT_ACTION_LIMITS.message) continue;
+    let label = typeof raw.label === "string" ? raw.label.replace(/\s+/g, " ").trim() : "";
+    if (!label) label = id;
+    if (label.length > ARTIFACT_ACTION_LIMITS.label) {
+      label = label.slice(0, ARTIFACT_ACTION_LIMITS.label - 1).trimEnd() + "…";
+    }
+    seen.add(id);
+    actions.push({ id, label, message });
+  }
+  return actions;
+}
+
+function applyArtifactActionsMessage(msg) {
+  artifactActions = normalizeArtifactActionList(msg && msg.actions);
+  renderArtifactActions();
+}
+
+function resetArtifactActions() {
+  artifactActions = [];
+  renderArtifactActions();
+}
+
+function renderArtifactActions() {
+  if (!artifactActionsBar) return;
+  const disabled = ended || terminalSubmission !== null;
+  const buttons = artifactActions.map((action) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "artifact-action";
+    button.textContent = action.label;
+    button.title = action.label + " (asks your agent)";
+    button.dataset.artifactActionId = action.id;
+    button.disabled = disabled;
+    button.onclick = () => sendArtifactAction(action.id);
+    return button;
+  });
+  artifactActionsBar.replaceChildren(...buttons);
+  artifactActionsBar.hidden = buttons.length === 0;
+}
+
+function sendArtifactAction(id) {
+  if (ended || terminalSubmission) return;
+  const action = artifactActions.find((entry) => entry.id === id);
+  if (!action) return;
+  closeMenus();
+  const prompt = { uid: "", prompt: action.message, selector: "", tag: "action", text: action.label };
+  assignPromptIdentity(prompt, false);
+  queued.push(prompt);
+  persistQueuedPrompts();
+  if (!sendFailureOwner) hideSendHint(true);
+  // Only this prompt joins the batch. Queued notes stay queued until the reviewer sends them.
+  requestSnapshot("submit", [prompt], false, null);
+  render();
+}
+
 function revisionMarkSummary(entry) {
   if (entry.marks.length === 0) return "no marked blocks";
   return entry.marks.length === 1 ? "1 marked block" : entry.marks.length + " marked blocks";
@@ -3595,6 +3694,7 @@ async function replaceArtifactFrame({ recoveryRetry = false } = {}) {
     // Only clear it here, right before the frame is actually replaced - a preserved
     // load (superseded/out-of-order/exhausted retries below) must leave it intact.
     resetRevisionLegend();
+    resetArtifactActions();
     startLayoutGateCycle();
     const currentSrc = frame.src || "about:blank";
     frame.src = currentSrc + (currentSrc.includes("?") ? "&" : "?") + "lavish_reload=" + Date.now();
@@ -3718,6 +3818,7 @@ async function replaceArtifactFrame({ recoveryRetry = false } = {}) {
   // The next document reports its own registry once it loads; until then the
   // previous revision's legend would point at blocks that may no longer exist.
   resetRevisionLegend();
+  resetArtifactActions();
   frame.src = artifactFrameSrcForLoad({ revision, token });
   return true;
 }
@@ -4532,6 +4633,7 @@ window.addEventListener("message", (event) => {
   if (msg.type === "lavish:sendQueuedPrompts") sendQueued();
   if (msg.type === "lavish:endSession") endSession();
   if (msg.type === "lavish:revisions") applyRevisionMessage(msg);
+  if (msg.type === "lavish:actions") applyArtifactActionsMessage(msg);
   if (msg.type === "lavish:toggleAnnotationMode") toggleAnnotationMode();
   if (msg.type === "lavish:editQueuedAnchor") editQueuedAnchor(String(msg.selector || ""));
 });

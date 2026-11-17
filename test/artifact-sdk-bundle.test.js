@@ -155,6 +155,7 @@ function queryChildChain(root, selectorText) {
 function bootSdk({
   runAnimationFrames = false,
   revisionsScript = null,
+  actionsScript = null,
   revisionMarkElements = [],
   htmlAnnotate = null,
   platform = "Linux",
@@ -216,7 +217,11 @@ function bootSdk({
       createElement,
       getElementById: () => null,
       querySelector: (selector) =>
-        selector === "script[data-lavish-revisions]" ? revisionsScript : documentQuery(selector),
+        selector === "script[data-lavish-revisions]"
+          ? revisionsScript
+          : selector === "script[data-lavish-actions]"
+            ? actionsScript
+            : documentQuery(selector),
       querySelectorAll: (selector) =>
         selector === "[data-lavish-revision]"
           ? revisionMarkElements
@@ -538,6 +543,34 @@ test("the served SDK bundle reports the artifact's own revision registry and mar
   assert.equal(message.marks[0].revision_id, "r1");
   assert.equal(message.marks[0].selector, "html > body > h1");
   assert.equal(message.marks[0].excerpt, "Ship faster");
+});
+
+// readArtifactActions calls normalizeArtifactActions, which calls normalizeArtifactAction and
+// artifactActionLimits: a helper left out of the bundle only ReferenceErrors on this real read.
+test("the served SDK bundle reports the artifact's declared toolbar actions", () => {
+  const actionsScript = createElement("script");
+  actionsScript.textContent = JSON.stringify([
+    { id: "open-ide", label: "Open in Xcode / Android Studio", message: "Open the task projects." },
+    { id: "bad id", label: "Dropped", message: "Ignored" },
+  ]);
+
+  const sdk = bootSdk({ actionsScript });
+
+  const message = sdk.posted.find((entry) => entry.type === "lavish:actions");
+  assert.ok(message, "the SDK reports the action registry on load");
+  // The bundle runs in its own realm, so compare its plain data rather than its prototypes.
+  assert.deepEqual(JSON.parse(JSON.stringify(message.actions)), [
+    { id: "open-ide", label: "Open in Xcode / Android Studio", message: "Open the task projects." },
+  ]);
+  assert.equal(message.artifact_load_token, "load-token");
+});
+
+test("the served SDK bundle reports no actions when the artifact declares none", () => {
+  const sdk = bootSdk();
+
+  const message = sdk.posted.find((entry) => entry.type === "lavish:actions");
+  assert.ok(message, "an empty report still clears stale buttons");
+  assert.equal(message.actions.length, 0);
 });
 
 test("the served SDK bundle queues a table-cell annotation without a missing-helper ReferenceError", () => {

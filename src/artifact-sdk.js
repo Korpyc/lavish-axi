@@ -1,5 +1,6 @@
 /* global CSS, Element, MutationObserver, ResizeObserver, document, getComputedStyle, parent, window */
 
+import { readArtifactActions } from "./artifact-actions.js";
 import { readArtifactRevisions } from "./artifact-revisions.js";
 import * as mermaidHelpers from "./mermaid-node.js";
 import { tableCellTarget } from "./table-cell.js";
@@ -2791,5 +2792,24 @@ export function createArtifactSdk(
     document.addEventListener("DOMContentLoaded", reportArtifactRevisions, { once: true });
   } else {
     reportArtifactRevisions();
+  }
+
+  // Report the agent-declared toolbar actions (src/artifact-actions.js). Like the
+  // revision registry this is read-only and always sent, so a reload that removed
+  // the registry clears stale buttons. A click never runs anything here: the chrome
+  // turns it into an ordinary prompt the agent receives through `lavish-axi poll`.
+  function reportArtifactActions() {
+    let actions = [];
+    try {
+      actions = readArtifactActions(document);
+    } catch {
+      // A malformed registry costs the reader the buttons, never the review.
+    }
+    postArtifactMessage("lavish:actions", { actions });
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", reportArtifactActions, { once: true });
+  } else {
+    reportArtifactActions();
   }
 }

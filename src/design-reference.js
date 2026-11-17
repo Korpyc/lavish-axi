@@ -146,6 +146,13 @@ export const REVISION_REGISTRY_SNIPPET = `<script type="application/json" data-l
 </script>
 <section data-lavish-revision="r1">...the block you changed...</section>`;
 
+// An agent that can act for the reviewer declares toolbar buttons in the file. A
+// click sends the message to the agent as a tag "action" prompt; nothing runs in
+// the browser. Ordinary artifact content, so a reload that drops it clears them.
+export const ACTION_REGISTRY_SNIPPET = `<script type="application/json" data-lavish-actions>
+[{ "id": "open-ide", "label": "Open in Xcode / Android Studio", "message": "Open this task's projects: open -a Xcode '/abs/ios/App.xcodeproj' and open -a 'Android Studio' '/abs/android'" }]
+</script>`;
+
 // Single source for how agents choose an artifact's design direction. It flows into the
 // no-args home output, top-level --help (via DESIGN_SYSTEM_HINT), the `lavish-axi design`
 // summary, and the design command help. The installable skill does not embed this rule;
@@ -240,6 +247,12 @@ export function createDesignOutput() {
         "Opt-in only: on a regeneration that answers the reviewer's feedback, declare what you changed so the browser can show a Revisions legend. Skip it on a first draft, and skip it when you rewrote the whole artifact - a legend that marks everything says nothing.",
       registry_snippet: REVISION_REGISTRY_SNIPPET,
       how: 'Append one entry per round to the `data-lavish-revisions` JSON (oldest first, stable `id`s), and put `data-lavish-revision="<id>"` on each block you actually edited or added. Lavish reads them and never restyles the page, so the saved file looks the same opened directly.',
+    },
+    toolbar_actions: {
+      use_when:
+        "Opt-in only: when you can do something for the reviewer on request (open the task's projects in an IDE, rerun a build), offer it as a top-bar button instead of asking them to type it. At most 3 buttons.",
+      registry_snippet: ACTION_REGISTRY_SNIPPET,
+      how: 'Each entry is `{ id, label, message }`: `id` matches `[A-Za-z0-9_-]` (max 40), `label` is the button text (max 48), and `message` (max 2000) is exactly what you will receive. A click sends it through `lavish-axi poll` as a prompt with tag "action" and `text` set to the label; nothing runs in the browser, so make the message an instruction you can act on. Remove the registry to remove the buttons.',
     },
     tab_meta:
       "Opt-in: a long-lived artifact can show live state on the background browser tab with `window.lavish?.setDocumentMeta?.({ title, icon })`; see the README.",

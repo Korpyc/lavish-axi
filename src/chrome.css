@@ -716,6 +716,40 @@ body.lavish {
   background: var(--bg-elevated);
 }
 
+/* Agent-declared actions (src/artifact-actions.js). A click asks the agent; nothing runs here. */
+.artifact-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.artifact-actions[hidden] {
+  display: none;
+}
+.artifact-action {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  max-width: 260px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--fg);
+  font: 600 12px/1 var(--font-sans);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.artifact-action:hover {
+  background: var(--bg-elevated);
+}
+.artifact-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .revisions-count {
   min-width: 18px;
   padding: 0 5px;
@@ -1775,6 +1809,9 @@ body.layout-gate-active iframe#artifact {
   }
   .brand-support {
     display: none;
+  }
+  .artifact-action {
+    max-width: 140px;
   }
   .warnings-drawer {
     position: fixed;

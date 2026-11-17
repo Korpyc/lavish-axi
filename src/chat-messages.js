@@ -410,6 +410,8 @@ function promptAnchor(prompt, kind) {
     const excerpt = count > 0 ? count + (count === 1 ? " issue" : " issues") : prompt.text;
     return { kind: "layout", label: "layout", excerpt: bound(excerpt, EXCERPT_MAX) };
   }
+  // An agent-declared toolbar action (src/artifact-actions.js): the anchor names the button.
+  if (kind === "action") return { kind: "action", label: "action", excerpt: bound(prompt.text, EXCERPT_MAX) };
   const type = String(target?.type || "");
   if (type === "text-range") {
     return withSelector(
@@ -463,7 +465,9 @@ export function chatEntryForPrompt(prompt, at) {
         ? "whiteboard"
         : tag === "layout-warnings"
           ? "layout-warnings"
-          : "annotation";
+          : tag === "action"
+            ? "action"
+            : "annotation";
   const promptId = normalizePromptId(prompt.prompt_id);
   const anchor = promptAnchor(prompt, kind);
   if (!text && attachments.length === 0 && !promptId && !anchor) return null;

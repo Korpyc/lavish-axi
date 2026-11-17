@@ -9464,6 +9464,115 @@ test("a window that is not the artifact frame cannot set the tab", async () => {
   assert.equal(chrome.tab().title, "Plan \u00b7 Lavish");
 });
 
+// ---- Agent-declared toolbar actions ----
+
+const OPEN_IDE_ACTION = {
+  id: "open-ide",
+  label: "Open in Xcode / Android Studio",
+  message: "Open this task's projects: open -a Xcode '/w/ios/App.xcodeproj'; open -a 'Android Studio' '/w/android'",
+};
+
+function sendActions(chrome, actions) {
+  chrome.sendFrameMessage({ type: "lavish:actions", artifact_load_token: chrome.artifactLoadToken(), actions });
+}
+
+function actionButtons(chrome) {
+  return chrome.element("artifactActions").children;
+}
+
+test("an artifact that declares actions gets toolbar buttons; one that declares none gets none", async () => {
+  const chrome = await createChromeHarness({ artifactSrc: "/artifact/abc/index.html" });
+  assert.equal(chrome.element("artifactActions").hidden, true);
+
+  sendActions(chrome, [OPEN_IDE_ACTION, { id: "bad id", message: "dropped" }, { id: "no-message" }]);
+
+  const buttons = actionButtons(chrome);
+  assert.equal(chrome.element("artifactActions").hidden, false);
+  assert.equal(buttons.length, 1);
+  assert.equal(buttons[0].textContent, OPEN_IDE_ACTION.label);
+  assert.equal(buttons[0].dataset.artifactActionId, "open-ide");
+
+  sendActions(chrome, []);
+  assert.equal(actionButtons(chrome).length, 0);
+  assert.equal(chrome.element("artifactActions").hidden, true);
+});
+
+test("clicking an action sends exactly its message to the agent, leaving the draft and queued notes alone", async () => {
+  const postedBodies = [];
+  const chrome = await createChromeHarness({
+    artifactSrc: "/artifact/abc/index.html",
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith("/prompts")) {
+        postedBodies.push(JSON.parse(init.body));
+        return { ok: true, json: async () => ({ status: "queued", chat: [] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  chrome.sendFrameMessage({
+    type: "lavish:queuePrompt",
+    artifact_load_token: chrome.artifactLoadToken(),
+    prompt: { prompt: "Fix this heading", selector: "h2", tag: "h2", text: "Heading" },
+  });
+  chrome.element("chatInput").value = "an unsent draft";
+  sendActions(chrome, [OPEN_IDE_ACTION]);
+
+  actionButtons(chrome)[0].click();
+  const request = chrome.postedToFrame.findLast((message) => message.type === "lavish:requestSnapshot");
+  chrome.sendFrameMessage({
+    type: "lavish:snapshot",
+    snapshot: "uid=1 body",
+    snapshot_request_id: request.snapshot_request_id,
+    artifact_load_token: chrome.artifactLoadToken(),
+  });
+  await flushPromises();
+
+  assert.equal(postedBodies.length, 1);
+  assert.deepEqual(publicPostedBody(postedBodies[0]).prompts, [
+    { uid: "", prompt: OPEN_IDE_ACTION.message, selector: "", tag: "action", text: OPEN_IDE_ACTION.label },
+  ]);
+  assert.equal(chrome.element("chatInput").value, "an unsent draft", "the composer draft is not sent");
+  assert.ok(
+    chrome.queued().some((prompt) => prompt.prompt === "Fix this heading"),
+    "the queued note waits for the reviewer's own send",
+  );
+});
+
+test("a new artifact load clears the previous load's action buttons", async () => {
+  const chrome = await createChromeHarness({ artifactSrc: "/artifact/abc/index.html" });
+  sendActions(chrome, [OPEN_IDE_ACTION]);
+  assert.equal(actionButtons(chrome).length, 1);
+
+  chrome.element("reloadArtifact").click();
+  await flushPromises();
+
+  assert.equal(actionButtons(chrome).length, 0);
+});
+
+test("action buttons are disabled once the session has ended", async () => {
+  const chrome = await createChromeHarness({
+    artifactSrc: "/artifact/abc/index.html",
+    sessionData: { ...defaultSessionData, initialEnded: true },
+  });
+  sendActions(chrome, [OPEN_IDE_ACTION]);
+
+  assert.equal(actionButtons(chrome)[0].disabled, true);
+});
+
+test("the chrome's action anchor agrees with the server's transcript anchor", async () => {
+  const chrome = await createChromeHarness({ artifactSrc: "/artifact/abc/index.html" });
+  sendActions(chrome, [OPEN_IDE_ACTION]);
+  actionButtons(chrome)[0].click();
+
+  const entry = chatEntryForPrompt(
+    { prompt: OPEN_IDE_ACTION.message, selector: "", tag: "action", text: OPEN_IDE_ACTION.label },
+    "2026-01-01T00:00:00.000Z",
+  );
+  assert.equal(entry?.kind, "action");
+  assert.deepEqual(entry?.anchor, { kind: "action", label: "action", excerpt: OPEN_IDE_ACTION.label });
+  assert.match(chrome.element("queuedLog").innerHTML, /<span class="anchor-kind">action<\/span>/);
+});
+
 // ---- Desktop conversation panel width ----
 
 function resizerKey(chrome, key) {
