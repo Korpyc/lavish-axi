@@ -341,16 +341,19 @@ export class SessionStore {
     return { ...session, fresh_feedback: !restoring && acceptedPrompts.length > 0 };
   }
 
-  async issueReviewerHandoff(key) {
+  // `claim: false` renders a page without taking the review from whoever holds it: the page gets no
+  // handoff token, so if a browser does run it, its first begin is `no-handoff` and its one
+  // re-handshake claims then. A fetch that never runs the page (curl, a probe) claims nothing.
+  async issueReviewerHandoff(key, { claim = true } = {}) {
     return this.runExclusive(async () => {
       const state = await this.readState();
       const session = state.sessions[key];
       if (!session) {
         return null;
       }
-      const chromeLoadToken = crypto.randomBytes(24).toString("base64url");
-      this.chromeLoadContexts.set(key, chromeLoadToken);
       const activeLoad = this.#activeArtifactLoad(session);
+      const chromeLoadToken = claim ? crypto.randomBytes(24).toString("base64url") : "";
+      if (claim) this.chromeLoadContexts.set(key, chromeLoadToken);
       return {
         session,
         chrome_load_token: chromeLoadToken,

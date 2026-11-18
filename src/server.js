@@ -1478,7 +1478,10 @@ export async function serve({
 
   app.get("/session/:key", async (req, res, next) => {
     try {
-      const chromeLoad = await store.issueReviewerHandoff(req.params.key);
+      // Every browser marks its requests with Fetch Metadata; a header-less GET is a script or a
+      // probe that will never run this page, and must not take the review from the tab in use.
+      const browserRequest = Boolean(req.get("sec-fetch-mode") || req.get("sec-fetch-dest"));
+      const chromeLoad = await store.issueReviewerHandoff(req.params.key, { claim: browserRequest });
       if (!chromeLoad) {
         sendSessionNotFound(req, res);
         return;

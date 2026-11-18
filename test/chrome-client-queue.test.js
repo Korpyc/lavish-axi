@@ -99,6 +99,10 @@ async function createChromeHarness({
   // Opt-in window width, for the conversation panel's resize bounds. Left off, the window reports
   // no width, as the other tests' desktop does.
   innerWidth = 0,
+  // Opt-in reviewer attention: `{ visible, focused, activated }` installs
+  // `document.visibilityState`, `document.hasFocus()` and `navigator.userActivation`, which the
+  // chrome reads to let the tab in use take a superseded review back. `setAttention` changes it.
+  attention = null,
 } = {}) {
   const source = await readFile(sourceUrl, "utf8");
   // Seed sessionStorage before the client boots, to model a tab whose queue was
@@ -414,6 +418,7 @@ async function createChromeHarness({
   };
 
   let clockNow = Date.now();
+  const attentionState = attention ? { visible: false, focused: false, activated: false, ...attention } : null;
   const context = {
     AbortController,
     clearTimeout: fakeClearTimeout,
@@ -428,6 +433,15 @@ async function createChromeHarness({
       },
     },
     navigator: {
+      ...(attentionState
+        ? {
+            userActivation: {
+              get hasBeenActive() {
+                return attentionState.activated;
+              },
+            },
+          }
+        : {}),
       clipboard: {
         async writeText(value) {
           clipboardWrites.push(String(value));
@@ -479,6 +493,16 @@ async function createChromeHarness({
       get activeElement() {
         return activeElement;
       },
+      ...(attentionState
+        ? {
+            get visibilityState() {
+              return attentionState.visible ? "visible" : "hidden";
+            },
+            hasFocus() {
+              return attentionState.focused;
+            },
+          }
+        : {}),
       getElementById(id) {
         // Answer only for ids the served page declares, so an id the client and the page disagree
         // on fails here the way it would go dead in a browser.
@@ -666,6 +690,15 @@ async function createChromeHarness({
         },
       };
       for (const { handler } of handlers) handler(event);
+      return event;
+    },
+    setAttention(next) {
+      assert.ok(attentionState, "setAttention needs the attention harness option");
+      Object.assign(attentionState, next);
+    },
+    dispatchWindowEvent(type, eventProps = {}) {
+      const event = { ...eventProps };
+      for (const handler of windowListeners.get(type) || []) handler(event);
       return event;
     },
     dispatchDocumentEvent(type, eventProps = {}) {
@@ -4383,6 +4416,89 @@ test("a superseded reviewer is not retried in the background", async () => {
   chrome.runTimers(1000);
   await flushPromises();
   assert.equal(chrome.artifactBeginRequests.length, 1);
+});
+
+test("the tab the reviewer is using takes a superseded review back without a click", async () => {
+  const chrome = await createChromeHarness({
+    artifactSrc: "/artifact/abc/index.html",
+    sessionData: { ...defaultSessionData, chromeLoadToken: "old-handoff" },
+    attention: { visible: true, focused: true, activated: true },
+    beginLoadResponses: [{ ok: false, status: 409, json: async () => ({ status: "superseded" }) }],
+  });
+  await flushPromises();
+  await flushPromises();
+
+  // One re-handshake, then the same attempt begins again with the fresh token and loads.
+  assert.equal(chrome.beginRequests.length, 1);
+  assert.equal(chrome.artifactBeginRequests.length, 2);
+  assert.equal(JSON.parse(chrome.artifactBeginRequests[1].init.body).chrome_load_token, "harness-chrome-refresh");
+  assert.equal(chrome.element("handoffBanner").hidden, true);
+  assert.match(chrome.element("artifact").src, /artifact_load_token=harness-load-1/);
+  assert.equal(chrome.reloadCount(), 0);
+});
+
+test("a background tab keeps the takeover banner until the reviewer returns to it", async () => {
+  const chrome = await createChromeHarness({
+    artifactSrc: "/artifact/abc/index.html",
+    sessionData: { ...defaultSessionData, chromeLoadToken: "old-handoff" },
+    attention: { visible: true, focused: false, activated: true },
+    beginLoadResponses: [
+      { ok: false, status: 409, json: async () => ({ status: "superseded" }) },
+      { ok: false, status: 409, json: async () => ({ status: "superseded" }) },
+    ],
+  });
+  await flushPromises();
+  await flushPromises();
+
+  assert.equal(chrome.beginRequests.length, 0, "an unfocused tab does not fight the tab that holds the review");
+  assert.equal(chrome.element("handoffBanner").hidden, false);
+  // A focus event without real focus (another window is in front) changes nothing.
+  chrome.dispatchWindowEvent("focus");
+  await flushPromises();
+  assert.equal(chrome.artifactBeginRequests.length, 1);
+
+  chrome.setAttention({ focused: true });
+  chrome.dispatchWindowEvent("focus");
+  await flushPromises();
+  await flushPromises();
+  await flushPromises();
+  // The server still names the other tab, so the takeover re-handshakes once and loads.
+  assert.equal(chrome.beginRequests.length, 1);
+  assert.equal(chrome.artifactBeginRequests.length, 3);
+  assert.equal(chrome.element("handoffBanner").hidden, true);
+  assert.match(chrome.element("artifact").src, /artifact_load_token=harness-load-1/);
+  assert.equal(chrome.reloadCount(), 0, "the takeover keeps the page, its draft and its queue");
+});
+
+test("a tab nobody has interacted with never takes the review over", async () => {
+  const chrome = await createChromeHarness({
+    artifactSrc: "/artifact/abc/index.html",
+    sessionData: { ...defaultSessionData, chromeLoadToken: "old-handoff" },
+    attention: { visible: true, focused: true, activated: false },
+    beginLoadResponses: [
+      { ok: false, status: 409, json: async () => ({ status: "superseded" }) },
+      { ok: false, status: 409, json: async () => ({ status: "superseded" }) },
+    ],
+  });
+  await flushPromises();
+  await flushPromises();
+
+  assert.equal(chrome.beginRequests.length, 0);
+  assert.equal(chrome.element("handoffBanner").hidden, false);
+  chrome.dispatchWindowEvent("focus");
+  chrome.dispatchDocumentEvent("visibilitychange");
+  await flushPromises();
+  assert.equal(chrome.artifactBeginRequests.length, 1);
+
+  // The first click or key press in the tab is what makes it the reviewer's.
+  chrome.setAttention({ activated: true });
+  chrome.dispatchDocumentEvent("pointerdown", { target: chrome.element("chatInput") });
+  await flushPromises();
+  await flushPromises();
+  await flushPromises();
+  assert.equal(chrome.beginRequests.length, 1);
+  assert.equal(chrome.artifactBeginRequests.length, 3);
+  assert.equal(chrome.element("handoffBanner").hidden, true);
 });
 
 test("a superseded first load names itself on the layout gate instead of holding the spinner", async () => {

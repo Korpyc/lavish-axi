@@ -1170,9 +1170,45 @@ function setAgentPresence(state) {
   scrollElementIntoView(workingBubble);
 }
 
+let handoffSuperseded = false;
+let reviewerTakeoverInFlight = false;
+
 function setHandoffSuperseded(visible) {
+  handoffSuperseded = Boolean(visible);
   if (handoffBanner) handoffBanner.hidden = ended || !visible;
 }
+
+// The review belongs to the tab the reviewer is actually using. Another tab, a duplicate opened
+// by a helper, or an automation browser left on the same session can each hold the handoff, and
+// a tab the reviewer has in front of them must not stay locked behind "Take over here" because
+// of it. Only positive evidence counts: the tab is visible, its window has focus, and a person
+// has interacted with it (so a tab that was only opened in the background never competes).
+function tabHasReviewerAttention() {
+  if (document.visibilityState !== "visible") return false;
+  if (typeof document.hasFocus !== "function" || !document.hasFocus()) return false;
+  const activation = navigator.userActivation;
+  return !activation || activation.hasBeenActive === true;
+}
+
+// A superseded tab takes the review back as soon as the reviewer returns to it: focusing the
+// window, showing the tab, or clicking or typing in it. The takeover is an ordinary fresh artifact
+// load whose superseded answer re-handshakes once, so nothing else in the tab (draft, queue,
+// scroll in the conversation) is lost the way a page reload would lose it.
+function takeOverWhenReviewerReturns(event) {
+  if (!handoffSuperseded || ended || reviewerTakeoverInFlight) return;
+  if (event?.target && handoffBanner?.contains?.(event.target)) return;
+  if (!tabHasReviewerAttention()) return;
+  reviewerTakeoverInFlight = true;
+  replaceArtifactFrame()
+    .catch(() => {})
+    .finally(() => {
+      reviewerTakeoverInFlight = false;
+    });
+}
+window.addEventListener("focus", takeOverWhenReviewerReturns);
+document.addEventListener("visibilitychange", takeOverWhenReviewerReturns);
+document.addEventListener("pointerdown", takeOverWhenReviewerReturns, true);
+document.addEventListener("keydown", takeOverWhenReviewerReturns, true);
 
 // The server this page was connected to went away. What is true beyond that depends on why, so
 // the shutdown names its reason and each one gets its own line - a page told "Lavish was updated"
@@ -3772,6 +3808,20 @@ async function replaceArtifactFrame({ recoveryRetry = false } = {}) {
           continue;
         }
         if (status === "superseded") {
+          // The reviewer is looking at this tab, so it takes the review over instead of asking
+          // them to: one re-handshake per attempt, exactly like `no-handoff`, so two tabs cannot
+          // ping-pong inside a single load. A background tab keeps the banner until it is used.
+          if (!handoffRefreshAttempted && tabHasReviewerAttention()) {
+            handoffRefreshAttempted = true;
+            let refreshed = null;
+            try {
+              refreshed = await refreshChromeLoadHandoff(requestSequence);
+            } catch {
+              refreshed = null;
+            }
+            if (refreshed === false) return false;
+            if (refreshed) continue;
+          }
           setHandoffSuperseded(true);
           // The takeover banner sits in the conversation panel, which the layout gate overlay
           // covers whenever the gate is enabled. A chrome that never loaded the artifact would

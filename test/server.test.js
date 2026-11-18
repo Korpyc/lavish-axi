@@ -2978,6 +2978,61 @@ test("an older overlapping begin request cannot replace the current epoch", asyn
   }
 });
 
+test("a session page fetched outside a browser does not take the review from the open tab", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lavish-serve-"));
+  const artifact = path.join(dir, "artifact.html");
+  await writeFile(artifact, "<!doctype html><html><body><h1>probe</h1></body></html>");
+  const server = await serve({ port: 0, stateFile: path.join(dir, "state.json"), version: "9.9.9-test" });
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const { key } = await fetch(`${base}/api/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ file: artifact }),
+    }).then((response) => response.json());
+    const sessionPage = (headers) =>
+      new Promise((resolve, reject) => {
+        httpRequest(`${base}/session/${key}`, { headers }, (response) => {
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk) => (body += chunk));
+          response.on("end", () => resolve(chromeSessionData(body)));
+        })
+          .on("error", reject)
+          .end();
+      });
+    const begin = (chromeLoadToken, sequence) =>
+      fetch(`${base}/api/${key}/artifact-loads/begin`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          request_id: `load-${sequence}`,
+          request_sequence: sequence,
+          chrome_load_token: chromeLoadToken,
+        }),
+      });
+
+    const tab = await sessionPage({ "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+    assert.ok(tab.chromeLoadToken, "a browser navigation claims the review");
+    assert.equal((await begin(tab.chromeLoadToken, 1)).status, 200);
+
+    // curl, a health script, or any other header-less GET renders the page but claims nothing.
+    const probe = await sessionPage({});
+    assert.equal(probe.chromeLoadToken, "");
+    assert.equal((await begin(tab.chromeLoadToken, 2)).status, 200, "the open tab still owns the review");
+
+    // A second browser tab still takes over, as before.
+    const second = await sessionPage({ "sec-fetch-mode": "navigate" });
+    assert.notEqual(second.chromeLoadToken, tab.chromeLoadToken);
+    const stale = await begin(tab.chromeLoadToken, 3);
+    assert.equal(stale.status, 409);
+    assert.deepEqual(await stale.json(), { status: "superseded" });
+  } finally {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("begin-load requires the current chrome handoff before any first or direct load", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "lavish-serve-"));
   const artifact = path.join(dir, "artifact.html");
