@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { on, once } from "node:events";
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { connect as netConnect } from "node:net";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
@@ -2974,6 +2974,54 @@ test("an older overlapping begin request cannot replace the current epoch", asyn
     assert.equal(revision.revision, currentLoad.artifact_revision);
   } finally {
     await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a page that reconnects to a replacement server keeps live-reloading its artifact", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lavish-serve-"));
+  const artifact = path.join(dir, "artifact.html");
+  const stateFile = path.join(dir, "state.json");
+  await writeFile(artifact, "<!doctype html><html><body><h1>one</h1></body></html>");
+  const first = await serve({ port: 0, stateFile, version: "9.9.9-test" });
+  let key;
+  try {
+    const base = `http://127.0.0.1:${first.port}`;
+    ({ key } = await fetch(`${base}/api/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ file: artifact }),
+    }).then((response) => response.json()));
+  } finally {
+    await first.close();
+  }
+  // The replacement server has no watcher yet. The open page only reconnects its live stream:
+  // it neither reopens the session nor fetches /session/:key again.
+  const second = await serve({ port: 0, stateFile, version: "9.9.9-test" });
+  const base = `http://127.0.0.1:${second.port}`;
+  const socket = new WebSocket(`${base.replace(/^http/, "ws")}/events/${key}`, { origin: base });
+  try {
+    await once(socket, "open");
+    const reloads = [];
+    socket.on("message", (data) => {
+      if (JSON.parse(String(data)).type === "reload") reloads.push(Date.now());
+    });
+    const waitForReloads = async (count) => {
+      const deadline = Date.now() + 5000;
+      while (reloads.length < count && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(reloads.length, count);
+    };
+    await new Promise((r) => setTimeout(r, 600)); // the watcher is ready
+    await writeFile(artifact, "<!doctype html><html><body><h1>two</h1></body></html>");
+    await waitForReloads(1);
+    // An atomic rewrite (write a sibling, rename it over the artifact), as editors and agents do.
+    const temp = path.join(dir, ".artifact.html.tmp");
+    await writeFile(temp, "<!doctype html><html><body><h1>three</h1></body></html>");
+    await rename(temp, artifact);
+    await waitForReloads(2);
+  } finally {
+    socket.close();
+    await second.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

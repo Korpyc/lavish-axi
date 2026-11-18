@@ -4434,11 +4434,22 @@ function reloadArtifact() {
   });
 }
 
-async function reloadAfterServerRestart(reason) {
+async function reloadAfterServerRestart(reason, options = {}) {
   if (chromeRestartReloadPromise) return chromeRestartReloadPromise;
-  chromeRestartReloadPromise = reloadChromeAfterServerRestart(reason);
+  chromeRestartReloadPromise = reloadChromeAfterServerRestart(reason, options);
   return chromeRestartReloadPromise;
 }
+
+// The composer is not persisted across a reload, so text typed there counts as unsent writing.
+function hasUnsentWriting() {
+  return hasUnsentDraft() || Boolean(chatInput && String(chatInput.value || "").trim());
+}
+
+// Set by a `chrome-outdated` event: the server this page talked to went away on purpose. When the
+// live stream reconnects, a server is answering again, so the page recovers by itself instead of
+// waiting on "Check and reload".
+/** @type {string | null} */
+let serverGoneReason = null;
 
 // Three outcomes, not two: a port that accepts a connection and then says nothing proves neither
 // that the server is running nor that it is gone, and a probe that never settles would leave the
@@ -4461,7 +4472,7 @@ async function probeChromeHealth() {
 // the same port. Reloading on a fixed short deadline regardless of whether anything is listening
 // trades a recoverable page for the browser's connection-error page, which no Lavish code can
 // recover from. So wait for the port to answer, and if it never does, say so instead.
-async function reloadChromeAfterServerRestart(reason = "") {
+async function reloadChromeAfterServerRestart(reason = "", { reconnected = false } = {}) {
   let sawOutage = false;
   let healthy = false;
   let settled = false;
@@ -4509,8 +4520,15 @@ async function reloadChromeAfterServerRestart(reason = "") {
   // Unsent annotation text is the user's writing. A reload replays it, but it is still their
   // call when to interrupt the card they are typing into, so offer the reload instead of taking
   // it. The same applies to a page the user is only reading: the banner never reloads by itself.
-  if (hasUnsentDraft()) {
+  if (hasUnsentWriting()) {
     chromeRestartReloadPromise = null;
+    // The same build came back (a stop or a crash, not an update): this page's chrome still
+    // matches the server, its stream is connected again, and its load is durable server state,
+    // so it simply keeps working with the user's writing in place.
+    if (reconnected && reason !== "upgrade" && reason !== "local-build") {
+      setChromeOutdated(false);
+      return;
+    }
     // The line this page shows comes from the same reason its siblings were sent. An event that
     // named none leaves the branch that claims neither.
     setChromeOutdated(true, reason);
@@ -5038,6 +5056,11 @@ function connectLiveEvents() {
       unreachableBannerOwned = false;
       setChromeOutdated(false);
     }
+    if (serverGoneReason !== null) {
+      const reason = serverGoneReason;
+      serverGoneReason = null;
+      reloadAfterServerRestart(reason, { reconnected: true });
+    }
     refreshLayoutWarnings();
   });
   socket.addEventListener("message", (message) => {
@@ -5074,7 +5097,10 @@ events.set("reload", () => {
 events.set("chrome-reload", (data) => reloadAfterServerRestart(String(data.reason || "")));
 // The replacement server serves a different artifact's review. This page keeps working against
 // it; it is only running the previous version of the chrome, which is the user's to act on.
-events.set("chrome-outdated", (data) => setChromeOutdated(true, String(data.reason || "")));
+events.set("chrome-outdated", (data) => {
+  serverGoneReason = String(data.reason || "");
+  setChromeOutdated(true, serverGoneReason);
+});
 events.set("agent-reply", (data) => {
   const entry = {
     ...data,

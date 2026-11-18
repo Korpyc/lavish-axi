@@ -8636,17 +8636,62 @@ test("a dismissed server-unreachable notice stays dismissed until the stream act
   assert.equal(banner.hidden, false);
 });
 
-test("a reconnect does not retire the banner a server replacement raised", async () => {
-  const chrome = await createChromeHarness();
+test("a page whose server was stopped recovers by itself once the server answers again", async () => {
+  const chrome = await createChromeHarness({ fakeClock: true });
   const banner = chrome.element("outdatedBanner");
-  chrome.webSocket().listeners.get("chrome-outdated")({ data: JSON.stringify({ reason: "upgrade" }) });
+  chrome.webSocket().listeners.get("chrome-outdated")({ data: JSON.stringify({ reason: "stop" }) });
   assert.equal(banner.hidden, false);
-  assert.match(chrome.element("outdatedText").textContent, /Lavish was updated/);
+  assert.match(chrome.element("outdatedText").textContent, /Lavish was stopped/);
 
-  // The server really was replaced; reconnecting to its successor does not make that untrue, and
-  // the page is still running the previous chrome.
+  // The stream reconnects to the replacement server: the page reloads itself, no click needed.
   dropLiveStream(chrome, LIVE_EVENT_RECONNECT_DELAYS_MS[0]);
   recoverLiveStream(chrome);
+  chrome.advanceClock(6000);
+  for (let i = 0; i < 4; i += 1) {
+    await flushPromises();
+    chrome.runTimers(1000);
+  }
+  await flushPromises();
+  assert.equal(chrome.reloadCount(), 1);
+});
+
+test("a recovered server never reloads away text typed in the composer", async () => {
+  const chrome = await createChromeHarness({ fakeClock: true });
+  const banner = chrome.element("outdatedBanner");
+  chrome.element("chatInput").value = "half-written answer";
+  chrome.webSocket().listeners.get("chrome-outdated")({ data: JSON.stringify({ reason: "stop" }) });
+  assert.equal(banner.hidden, false);
+
+  dropLiveStream(chrome, LIVE_EVENT_RECONNECT_DELAYS_MS[0]);
+  recoverLiveStream(chrome);
+  chrome.advanceClock(6000);
+  for (let i = 0; i < 4; i += 1) {
+    await flushPromises();
+    chrome.runTimers(1000);
+  }
+  await flushPromises();
+  // Same build came back: the page keeps working where it is, and the banner goes away.
+  assert.equal(chrome.reloadCount(), 0);
+  assert.equal(banner.hidden, true);
+  assert.equal(chrome.element("chatInput").value, "half-written answer");
+});
+
+test("an updated server keeps the update banner while the composer holds unsent text", async () => {
+  const chrome = await createChromeHarness({ fakeClock: true });
+  const banner = chrome.element("outdatedBanner");
+  chrome.element("chatInput").value = "half-written answer";
+  chrome.webSocket().listeners.get("chrome-outdated")({ data: JSON.stringify({ reason: "upgrade" }) });
+
+  dropLiveStream(chrome, LIVE_EVENT_RECONNECT_DELAYS_MS[0]);
+  recoverLiveStream(chrome);
+  chrome.advanceClock(6000);
+  for (let i = 0; i < 4; i += 1) {
+    await flushPromises();
+    chrome.runTimers(1000);
+  }
+  await flushPromises();
+  // This page runs the previous chrome, so it says so; the reload stays the user's call.
+  assert.equal(chrome.reloadCount(), 0);
   assert.equal(banner.hidden, false);
   assert.match(chrome.element("outdatedText").textContent, /Lavish was updated/);
 });

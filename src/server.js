@@ -442,11 +442,26 @@ export async function serve({
     browserDisconnectTimers.set(key, timer);
   }
 
+  function ensureSessionWatch(key) {
+    if (watchers.has(key)) return;
+    store
+      .findByKey(key)
+      .then((session) => {
+        if (!session || session.status === "ended" || !session.file) return;
+        return watchSession(session, watchers, events, logEvent, reloadDebounceMs);
+      })
+      .catch(() => {});
+  }
+
   function attachLiveEventClient(client, key, onClose) {
     clearBrowserDisconnectTimer(key);
     browserDisconnectPending.delete(key);
     liveEventClients.set(client, key);
     refreshIdleTimer();
+    // A page that reconnects to a replacement server never fetches /session/:key again, and the
+    // file watcher is process state, so without this its artifact stops live-reloading until
+    // someone reopens the session. Best effort: a session that is gone or unreadable is skipped.
+    ensureSessionWatch(key);
     let cleanedUp = false;
     const cleanup = () => {
       if (cleanedUp) return;
