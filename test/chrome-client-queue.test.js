@@ -7710,10 +7710,13 @@ test("a sent batch settles in place: notes read Sending until the server's trans
   assert.equal(bubbles.length, 2);
   assert.match(
     bubbles[0].innerHTML,
-    /^<small>You<\/small><div class="anchor" [^>]*><span class="anchor-kind">&lt;h2&gt;<\/span>/,
+    /^<small>You <time class="bubble-time" [^>]*>[^<]*<\/time><\/small><div class="anchor" [^>]*><span class="anchor-kind">&lt;h2&gt;<\/span>/,
   );
   assert.match(bubbles[0].innerHTML, /<div class="bubble-text">Rename this<\/div>/);
-  assert.equal(withoutReceipt(bubbles[1].innerHTML), '<small>You</small><div class="bubble-text">Keep the table</div>');
+  assert.match(
+    withoutReceipt(bubbles[1].innerHTML),
+    /^<small>You <time class="bubble-time" [^>]*>[^<]*<\/time><\/small><div class="bubble-text">Keep the table<\/div>$/,
+  );
 });
 
 test("an accepted note merges before live entries that arrived before its response", async () => {
@@ -8324,9 +8327,9 @@ test("a transcript sync accepts updated rendering for the same stored agent entr
     }),
   });
 
-  assert.equal(
+  assert.match(
     chrome.element("chatLog").lastAppendedChild.innerHTML,
-    '<small>Agent</small><div class="chat-md"><p><strong>New rendering</strong></p></div>',
+    /^<small>Agent <time class="bubble-time" [^>]*>[^<]*<\/time><\/small><div class="chat-md"><p><strong>New rendering<\/strong><\/p><\/div>$/,
   );
 });
 
@@ -9221,6 +9224,54 @@ test("a sent bubble's receipt follows the entry's seen, working, and done stamps
   assert.match(bubbles[1].innerHTML, /<span class="receipt-step is-done"[^>]*>👀<\/span>/);
   assert.match(bubbles[1].innerHTML, /<span class="receipt-step is-done"[^>]*>🛠️<\/span>/);
   assert.match(bubbles[1].innerHTML, /<span class="receipt-step"[^>]*>✅<\/span>/);
+});
+
+function bubbleTime(html) {
+  const match = String(html).match(/<time class="bubble-time" datetime="([^"]*)" title="([^"]*)">([^<]*)<\/time>/);
+  return match ? { datetime: match[1], title: match[2], text: match[3] } : null;
+}
+
+test("every sent bubble shows when it was written, with the day once it is not today", async () => {
+  const today = new Date();
+  today.setHours(9, 7, 0, 0);
+  const todayAt = today.toISOString();
+  const earlierAt = "2026-10-04T10:00:00.000Z";
+  const chrome = await createChromeHarness({
+    sessionData: {
+      ...defaultSessionData,
+      initialChat: [
+        { role: "user", kind: "message", text: "Written today", at: todayAt },
+        { role: "agent", text: "Answered earlier", html: "<p>Answered earlier</p>", at: earlierAt },
+        { role: "user", kind: "message", text: "From before timestamps" },
+      ],
+    },
+  });
+  const bubbles = chrome.element("chatLog").children;
+  assert.equal(bubbles.length, 3);
+  const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const userTime = bubbleTime(bubbles[0].innerHTML);
+  assert.deepEqual(userTime, { datetime: todayAt, title: new Date(todayAt).toLocaleString(), text: clock(todayAt) });
+  const day = new Date(earlierAt).toLocaleDateString([], { month: "short", day: "numeric" });
+  const agentTime = bubbleTime(bubbles[1].innerHTML);
+  assert.deepEqual(agentTime, {
+    datetime: earlierAt,
+    title: new Date(earlierAt).toLocaleString(),
+    text: `${day}, ${clock(earlierAt)}`,
+  });
+  assert.equal(bubbleTime(bubbles[2].innerHTML), null, "an entry with no time shows none rather than a guess");
+  assert.match(bubbles[0].innerHTML, /^<small>You <time /, "the time sits in the bubble's own label line");
+  assert.match(bubbles[1].innerHTML, /^<small>Agent <time /);
+});
+
+test("a bubble that arrives live shows its time too", async () => {
+  const chrome = await createChromeHarness();
+  const at = new Date().toISOString();
+  chrome.eventSource().listeners.get("chat-sync")({
+    data: JSON.stringify({ chat: [{ role: "agent", text: "Live reply", html: "<p>Live reply</p>", at }] }),
+  });
+  await flushPromises();
+  const bubbles = chrome.element("chatLog").children;
+  assert.equal(bubbleTime(bubbles[bubbles.length - 1].innerHTML)?.datetime, at);
 });
 
 test("an unseen bubble's receipt names the live presence and re-renders when it changes", async () => {

@@ -1310,6 +1310,14 @@ body.is-resizing-panel iframe {
 .bubble.user small {
   text-align: right;
 }
+/* The time rides in the label line; it keeps its own case and weight so "Nov 20" stays readable. */
+.bubble small .bubble-time {
+  margin-left: 4px;
+  font-weight: var(--w-regular);
+  letter-spacing: normal;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
 .bubble-text {
   white-space: pre-wrap;
 }

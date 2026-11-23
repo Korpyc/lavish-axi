@@ -917,17 +917,44 @@ async function copyText(text) {
 // One transcript entry, as the server serialized it (src/chat-messages.js). An agent entry's
 // `html` is the server's rendering of the agent's text and is the only html ever set here; a
 // user entry is always escaped text, with its anchor line and thumbnails when it carries them.
+// When the entry was written (`at`, stamped by the server for both roles), in the bubble's label
+// line: the clock time, with the day in front once it is not today. An entry from before
+// timestamps, or with an unreadable one, shows no time rather than a guess.
+function bubbleTimeHtml(at) {
+  if (!at) return "";
+  const date = new Date(String(at));
+  if (Number.isNaN(date.getTime())) return "";
+  const clock = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const text =
+    date.toDateString() === new Date().toDateString()
+      ? clock
+      : date.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + clock;
+  return (
+    ' <time class="bubble-time" datetime="' +
+    escapeHtml(String(at)) +
+    '" title="' +
+    escapeHtml(date.toLocaleString()) +
+    '">' +
+    escapeHtml(text) +
+    "</time>"
+  );
+}
+
 function chatBubbleHtml(entry) {
   if (entry.role === "agent") {
     return (
-      "<small>Agent</small>" +
+      "<small>Agent" +
+      bubbleTimeHtml(entry.at) +
+      "</small>" +
       (typeof entry.html === "string" && entry.html
         ? '<div class="chat-md">' + entry.html + "</div>"
         : '<div class="bubble-text">' + escapeHtml(entry.text) + "</div>")
     );
   }
   return (
-    "<small>You</small>" +
+    "<small>You" +
+    bubbleTimeHtml(entry.at) +
+    "</small>" +
     anchorHtml(entry.anchor) +
     userBubbleTextHtml(entry, entry.text) +
     bubbleAttachmentsHtml(entry) +
