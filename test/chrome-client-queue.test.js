@@ -506,11 +506,13 @@ async function createChromeHarness({
       get activeElement() {
         return activeElement;
       },
+      // A getter, not a spread copy: spreading an object literal copies a getter's value once, so
+      // `setAttention({ visible })` would never reach the page.
+      get visibilityState() {
+        return attentionState ? (attentionState.visible ? "visible" : "hidden") : undefined;
+      },
       ...(attentionState
         ? {
-            get visibilityState() {
-              return attentionState.visible ? "visible" : "hidden";
-            },
             hasFocus() {
               return attentionState.focused;
             },
@@ -10237,4 +10239,90 @@ test("only the latest sessions request updates the switcher", async () => {
   await flushPromises();
   const hrefs = sessionLinks(chrome).map((link) => link.href);
   assert.deepEqual(hrefs, ["/session/new"]);
+});
+
+// ---- A tab picks up a newer page build by itself ----
+// Installing a new build swaps the chrome script and stylesheet the server serves, but an open tab
+// keeps the code it loaded. The tab notices (the assets' ETags change) and reloads itself once it
+// is idle, never while the reviewer has unsent writing.
+
+// The chrome's own check interval (PAGE_BUILD_CHECK_MS in src/chrome-client.js).
+const PAGE_BUILD_CHECK_MS_FOR_TEST = 5 * 60 * 1000;
+const PAGE_BUILD_FIRST_CHECK_MS_FOR_TEST = 20 * 1000;
+
+async function takeFirstPageBuildReading(chrome) {
+  chrome.runTimers(PAGE_BUILD_FIRST_CHECK_MS_FOR_TEST);
+  await flushPromises();
+}
+
+/**
+ * @param {{ id: string }} build
+ * @param {(url: any, init: any) => Promise<any>} [extra]
+ */
+function pageBuildHarnessFetch(build, extra = async (_url, _init) => ({ ok: true, json: async () => ({}) })) {
+  const heads = [];
+  const fetchImpl = async (url, init) => {
+    const path = String(url);
+    if (init?.method === "HEAD" && (path === "/chrome-client.js" || path === "/chrome.css")) {
+      heads.push(path);
+      return {
+        ok: true,
+        headers: { get: (name) => (name.toLowerCase() === "etag" ? `W/"${path}-${build.id}"` : null) },
+      };
+    }
+    if (path === "/health") return { ok: true, json: async () => ({ ok: true }) };
+    return extra(url, init);
+  };
+  return { fetchImpl, heads };
+}
+
+test("a tab reloads into a newer page build once it is hidden, never over unsent text", async () => {
+  const build = { id: "1" };
+  const { fetchImpl, heads } = pageBuildHarnessFetch(build);
+  const chrome = await createChromeHarness({ fetchImpl, attention: { visible: true, focused: true, activated: true } });
+  await flushPromises();
+  assert.equal(heads.length, 0, "opening a board costs no extra requests");
+  await takeFirstPageBuildReading(chrome);
+  assert.equal(heads.length, 2, "the tab records the build it loaded");
+
+  build.id = "2";
+  chrome.element("chatInput").value = "Half a thought";
+  chrome.setAttention({ visible: false, focused: false });
+  chrome.dispatchDocumentEvent("visibilitychange");
+  await flushPromises();
+  assert.equal(chrome.reloadCount(), 0, "unsent composer text keeps the old page");
+
+  chrome.element("chatInput").value = "";
+  chrome.dispatchDocumentEvent("visibilitychange");
+  await flushPromises();
+  assert.equal(chrome.reloadCount(), 1, "an idle tab loads the new build");
+});
+
+test("a tab the reviewer is using waits for the new build until it loses focus", async () => {
+  const build = { id: "1" };
+  const { fetchImpl } = pageBuildHarnessFetch(build);
+  const chrome = await createChromeHarness({ fetchImpl, attention: { visible: true, focused: true, activated: true } });
+  await takeFirstPageBuildReading(chrome);
+
+  build.id = "2";
+  chrome.runTimers(PAGE_BUILD_CHECK_MS_FOR_TEST);
+  await flushPromises();
+  assert.equal(chrome.reloadCount(), 0, "no reload under the reviewer's eyes");
+
+  chrome.setAttention({ focused: false });
+  chrome.dispatchWindowEvent("blur");
+  await flushPromises();
+  assert.equal(chrome.reloadCount(), 1);
+});
+
+test("a tab whose build did not change never reloads itself", async () => {
+  const build = { id: "1" };
+  const { fetchImpl } = pageBuildHarnessFetch(build);
+  const chrome = await createChromeHarness({ fetchImpl, attention: { visible: true, focused: true, activated: true } });
+  await takeFirstPageBuildReading(chrome);
+  chrome.setAttention({ visible: false, focused: false });
+  chrome.dispatchDocumentEvent("visibilitychange");
+  chrome.runTimers(PAGE_BUILD_CHECK_MS_FOR_TEST);
+  await flushPromises();
+  assert.equal(chrome.reloadCount(), 0);
 });

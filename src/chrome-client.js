@@ -4696,6 +4696,95 @@ async function reloadChromeForOutdatedBanner() {
   }
 }
 
+// ---- A newer page build ----
+// Installing a new Lavish build swaps the chrome script and stylesheet the server serves, and the
+// server reads both from disk per request, so no restart is needed for them. An open tab, though,
+// keeps the code it loaded. The tab records the ETags of the two assets it loaded, rechecks them
+// on a slow cadence and whenever it is left, and reloads itself into the newer build only while it
+// is idle: hidden, not focused, or untouched for a while. Never while the reviewer has unsent
+// writing, and only after /health answers, like every other recovery reload.
+const PAGE_BUILD_ASSETS = ["/chrome-client.js", "/chrome.css"];
+const PAGE_BUILD_CHECK_MS = 5 * 60 * 1000;
+// The first reading waits for the page to settle, so opening a board costs no extra requests.
+const PAGE_BUILD_FIRST_CHECK_MS = 20 * 1000;
+const PAGE_BUILD_IDLE_MS = 5 * 60 * 1000;
+/** @type {string | null} */
+let pageBuildLoaded = null;
+let pageBuildChanged = false;
+let pageBuildReloading = false;
+let lastReviewerInputAt = Date.now();
+
+async function readPageBuild() {
+  try {
+    const tags = await Promise.all(
+      PAGE_BUILD_ASSETS.map(async (path) => {
+        const res = await fetch(path, { method: "HEAD", cache: "no-store" });
+        return res && res.ok && res.headers && typeof res.headers.get === "function"
+          ? res.headers.get("etag") || ""
+          : "";
+      }),
+    );
+    return tags.every(Boolean) ? tags.join(" ") : null;
+  } catch {
+    return null;
+  }
+}
+
+function pageIsIdle() {
+  if (document.visibilityState === "hidden") return true;
+  if (typeof document.hasFocus === "function" && !document.hasFocus()) return true;
+  return Date.now() - lastReviewerInputAt >= PAGE_BUILD_IDLE_MS;
+}
+
+async function reloadIntoNewerPageBuild() {
+  if (!pageBuildChanged || pageBuildReloading || chromeRestartReloadPromise) return;
+  if (hasUnsentWriting() || !pageIsIdle()) return;
+  pageBuildReloading = true;
+  try {
+    if ((await probeChromeHealth()) !== "running" || hasUnsentWriting() || !pageIsIdle()) return;
+    await flushWhiteboardsBeforeChromeReload();
+    location.reload();
+  } finally {
+    pageBuildReloading = false;
+  }
+}
+
+async function checkPageBuild() {
+  const current = await readPageBuild();
+  if (current) {
+    if (pageBuildLoaded === null) pageBuildLoaded = current;
+    else if (current !== pageBuildLoaded) pageBuildChanged = true;
+  }
+  await reloadIntoNewerPageBuild();
+}
+
+function schedulePageBuildCheck() {
+  setTimeout(() => {
+    checkPageBuild().finally(schedulePageBuildCheck);
+  }, PAGE_BUILD_CHECK_MS);
+}
+
+for (const type of ["pointerdown", "keydown", "input"]) {
+  document.addEventListener(
+    type,
+    () => {
+      lastReviewerInputAt = Date.now();
+    },
+    true,
+  );
+}
+// Leaving the tab is the moment it can update without interrupting anyone. Before the first
+// reading there is nothing to compare with, so these wait for it.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && pageBuildLoaded !== null) void checkPageBuild();
+});
+window.addEventListener("blur", () => {
+  if (pageBuildLoaded !== null) void checkPageBuild();
+});
+setTimeout(() => {
+  checkPageBuild().finally(schedulePageBuildCheck);
+}, PAGE_BUILD_FIRST_CHECK_MS);
+
 // ---- Tab title and icon from the artifact ----
 // The server stamps the tab from the artifact's <head> once, when the chrome is served. A page that
 // changes after that (a live dashboard) can ask the chrome to follow it with
