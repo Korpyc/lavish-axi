@@ -57,6 +57,22 @@ test("a poll holder whose socket is destroyed is provably dead", async () => {
   }
 });
 
+test("an ended poll response still delivering its taken batch keeps its ownership", async () => {
+  const { res, close } = await captureResponse();
+  try {
+    res.end("batch still flushing");
+    assert.equal(res.writableEnded, true);
+    // The delivery settles once the write finishes or fails; until then the batch is this
+    // holder's, so a newcomer must not be admitted over it.
+    assert.equal(pollHolderResponseDead({ res, delivery: { concluded: false } }), false);
+    res.socket.destroy();
+    await delay(10);
+    assert.equal(pollHolderResponseDead({ res, delivery: { concluded: false } }), true, "a destroyed socket still is");
+  } finally {
+    close();
+  }
+});
+
 test("a poll holder whose response already ended is provably dead", async () => {
   const { res, close } = await captureResponse();
   try {
